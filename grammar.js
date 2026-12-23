@@ -89,6 +89,7 @@ const cGrammar = grammar({
       $.function_definition,
       alias($._old_style_function_definition, $.function_definition),
       $.linkage_specification,
+      $.static_assert_declaration,
       $.declaration,
       $._top_level_statement,
       $.attributed_statement,
@@ -106,11 +107,13 @@ const cGrammar = grammar({
       $.function_definition,
       alias($._old_style_function_definition, $.function_definition),
       $.linkage_specification,
+      $.static_assert_declaration,
       $.declaration,
       $.statement,
       $.attributed_statement,
       $.type_definition,
       $._empty_declaration,
+      alias($.preproc_guarded_block, $.preproc_if),
       $.preproc_if,
       $.preproc_ifdef,
       $.preproc_include,
@@ -543,6 +546,7 @@ const cGrammar = grammar({
 
     init_declarator: $ => seq(
       field('declarator', $._declarator),
+      repeat($.attribute_specifier),
       '=',
       field('value', choice($.initializer_list, $.expression)),
     ),
@@ -562,6 +566,7 @@ const cGrammar = grammar({
       '__inline',
       '__inline__',
       '__forceinline',
+      '_Thread_local',
       'thread_local',
       '__thread',
     ),
@@ -587,7 +592,22 @@ const cGrammar = grammar({
       ')',
     ),
 
+    static_assert_declaration: $ => seq(
+      '_Static_assert',
+      '(',
+      field('condition', $.expression),
+      optional(seq(',', field('message', choice($.string_literal, $.concatenated_string)))),
+      ')',
+      ';',
+    ),
+    atomic_type_specifier: $ => seq(
+      '_Atomic',
+      '(',
+      field('type', $.type_descriptor),
+      ')',
+    ),
     type_specifier: $ => choice(
+      $.atomic_type_specifier,
       $.struct_specifier,
       $.union_specifier,
       $.enum_specifier,
@@ -604,6 +624,8 @@ const cGrammar = grammar({
           'unsigned',
           'long',
           'short',
+          '_Complex',
+          '_Imaginary',
         )),
         field('type', optional(choice(
           prec.dynamic(-1, $._type_identifier),
@@ -614,6 +636,8 @@ const cGrammar = grammar({
           'unsigned',
           'long',
           'short',
+          '_Complex',
+          '_Imaginary',
         )),
       ),
       seq(
@@ -622,6 +646,8 @@ const cGrammar = grammar({
           'unsigned',
           'long',
           'short',
+          '_Complex',
+          '_Imaginary',
         )),
         repeat($.type_qualifier),
         field('type', optional(choice(
@@ -633,11 +659,14 @@ const cGrammar = grammar({
           'unsigned',
           'long',
           'short',
+          '_Complex',
+          '_Imaginary',
         )),
       ),
     ),
 
     primitive_type: _ => token(choice(
+      '_Bool',
       'bool',
       'char',
       'int',
@@ -723,6 +752,7 @@ const cGrammar = grammar({
     ),
 
     _field_declaration_list_item: $ => choice(
+      $.static_assert_declaration,
       $.field_declaration,
       $.preproc_def,
       $.preproc_function_def,
@@ -841,6 +871,25 @@ const cGrammar = grammar({
       ';',
     ),
 
+    // The block is shared by both builds. Only the if or if/else prefix is guarded.
+    preproc_guarded_block: $ => seq(
+      preprocessor('if'), field('condition', $._preproc_expression), '\n',
+      repeat($._block_item),
+      alias($.guarded_if_statement, $.if_statement),
+    ),
+    guarded_if_statement: $ => seq(
+      'if',
+      field('condition', $.parenthesized_expression),
+      choice(
+        seq(preprocessor('endif'), field('consequence', $.compound_statement)),
+        seq(
+          field('consequence', $.statement),
+          field('alternative', alias($.guarded_else_clause, $.else_clause)),
+        ),
+      ),
+    ),
+    guarded_else_clause: $ => seq('else', preprocessor('endif'), $.compound_statement),
+
     if_statement: $ => prec.right(seq(
       'if',
       field('condition', $.parenthesized_expression),
@@ -949,6 +998,7 @@ const cGrammar = grammar({
     ),
 
     _expression_not_binary: $ => choice(
+      alias('va_arg', $.identifier),
       $.conditional_expression,
       $.assignment_expression,
       $.unary_expression,
@@ -1120,11 +1170,18 @@ const cGrammar = grammar({
       ']',
     )),
 
-    call_expression: $ => prec(PREC.CALL, seq(
-      field('function', $.expression),
-      field('arguments', $.argument_list),
+    call_expression: $ => prec(PREC.CALL, choice(
+      seq(
+        field('function', $.expression),
+        field('arguments', $.argument_list),
+      ),
+      seq(
+        field('function', alias('va_arg', $.identifier)),
+        field('arguments', choice(alias($.va_arg_list, $.argument_list), $.argument_list)),
+      ),
     )),
 
+    va_arg_list: $ => prec.dynamic(1, seq('(', $.expression, ',', $.type_descriptor, ')')),
     gnu_asm_expression: $ => prec(PREC.CALL, seq(
       choice('asm', '__asm__', '__asm'),
       repeat($.gnu_asm_qualifier),
@@ -1197,7 +1254,18 @@ const cGrammar = grammar({
     extension_expression: $ => seq('__extension__', $.expression),
 
     // The compound_statement is added to parse macros taking statements as arguments, e.g. MYFORLOOP(1, 10, i, { foo(i); bar(i); })
-    argument_list: $ => seq('(', commaSep(choice($.expression, $.compound_statement)), ')'),
+    argument_list: $ => seq('(', commaSep(choice(
+      $.expression,
+      $.compound_statement,
+      alias($.preproc_if_in_argument, $.preproc_if),
+    )), ')'),
+    preproc_if_in_argument: $ => seq(
+      preprocessor('if'), field('condition', $._preproc_expression), '\n',
+      $.expression,
+      field('alternative', alias($.preproc_else_in_argument, $.preproc_else)),
+      preprocessor('endif'),
+    ),
+    preproc_else_in_argument: $ => seq(preprocessor('else'), $.expression),
 
     field_expression: $ => seq(
       prec(PREC.FIELD, seq(
